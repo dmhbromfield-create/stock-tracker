@@ -2,7 +2,8 @@
 Stock Trading Dashboard
 -----------------------
 A single-file Streamlit app that lets you look up any stock ticker, view a
-live price chart, key fundamental stats, and recent news / historical data.
+live price chart with optional SMA-20 and RSI overlays, key fundamental
+stats, and recent news / historical data.
 
 Run locally:
     pip install -r requirements.txt
@@ -11,8 +12,10 @@ Run locally:
 
 from datetime import date, timedelta
 
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import streamlit as st
 import yfinance as yf
 
@@ -91,6 +94,13 @@ start_date = st.sidebar.date_input("Start date", value=default_start, max_value=
 end_date = st.sidebar.date_input("End date", value=today, max_value=today)
 
 chart_type = st.sidebar.radio("Chart type", ("Line", "Candlestick"), horizontal=True)
+
+st.sidebar.markdown("---")
+st.sidebar.markdown("#### Technical indicators")
+show_sma20 = st.sidebar.checkbox("SMA 20", value=False, help="20-day Simple Moving Average")
+show_rsi = st.sidebar.checkbox("RSI (14)", value=False, help="14-period Relative Strength Index")
+
+st.sidebar.markdown("---")
 table_view = st.sidebar.radio("Table view", ("Recent news", "Historical data"))
 
 st.sidebar.markdown("---")
@@ -154,12 +164,44 @@ stat_cols[2].metric("Volume (latest)", fmt_number(latest_volume))
 
 
 # ---------------------------------------------------------------------------
-# Price chart
+# Technical indicator calculations
+# ---------------------------------------------------------------------------
+def calc_sma(series: pd.Series, window: int = 20) -> pd.Series:
+    """Simple Moving Average."""
+    return series.rolling(window=window).mean()
+
+
+def calc_rsi(series: pd.Series, period: int = 14) -> pd.Series:
+    """Relative Strength Index."""
+    delta = series.diff()
+    gain = delta.where(delta > 0, 0.0)
+    loss = -delta.where(delta < 0, 0.0)
+    avg_gain = gain.rolling(window=period).mean()
+    avg_loss = loss.rolling(window=period).mean()
+    rs = avg_gain / avg_loss
+    rsi = 100 - (100 / (1 + rs))
+    return rsi
+
+
+# ---------------------------------------------------------------------------
+# Price chart (with optional SMA-20 and RSI overlays, dark background)
 # ---------------------------------------------------------------------------
 st.markdown("### Price chart")
 
-fig = go.Figure()
+# Determine layout: if RSI is on, use subplots
+if show_rsi:
+    fig = make_subplots(
+        rows=2,
+        cols=1,
+        shared_xaxes=True,
+        vertical_spacing=0.08,
+        row_heights=[0.7, 0.3],
+        subplot_titles=("", "RSI (14)"),
+    )
+else:
+    fig = make_subplots(rows=1, cols=1)
 
+# Main price trace
 if chart_type == "Candlestick":
     fig.add_trace(
         go.Candlestick(
@@ -169,7 +211,11 @@ if chart_type == "Candlestick":
             low=history["Low"],
             close=history["Close"],
             name=ticker,
-        )
+            increasing_line_color="#00e676",
+            decreasing_line_color="#ff1744",
+        ),
+        row=1,
+        col=1,
     )
 else:
     fig.add_trace(
@@ -178,18 +224,68 @@ else:
             y=history["Close"],
             mode="lines",
             name=f"{ticker} close",
-            line=dict(width=2),
-        )
+            line=dict(width=2, color="#42a5f5"),
+        ),
+        row=1,
+        col=1,
     )
 
+# SMA 20 overlay
+if show_sma20:
+    sma20 = calc_sma(history["Close"], 20)
+    fig.add_trace(
+        go.Scatter(
+            x=history.index,
+            y=sma20,
+            mode="lines",
+            name="SMA 20",
+            line=dict(width=2, color="#ffa726", dash="dot"),
+        ),
+        row=1,
+        col=1,
+    )
+
+# RSI subplot
+if show_rsi:
+    rsi = calc_rsi(history["Close"], 14)
+    fig.add_trace(
+        go.Scatter(
+            x=history.index,
+            y=rsi,
+            mode="lines",
+            name="RSI (14)",
+            line=dict(width=2, color="#26c6da"),
+        ),
+        row=2,
+        col=1,
+    )
+    # Overbought / oversold reference lines
+    fig.add_hline(y=70, line_dash="dash", line_color="#ff5252", line_width=1, row=2, col=1)
+    fig.add_hline(y=30, line_dash="dash", line_color="#69f0ae", line_width=1, row=2, col=1)
+    fig.update_yaxes(range=[0, 100], row=2, col=1)
+
+# Dark theme styling
+chart_height = 600 if show_rsi else 480
 fig.update_layout(
-    height=480,
+    height=chart_height,
     margin=dict(l=10, r=10, t=30, b=10),
-    xaxis_title="Date",
-    yaxis_title="Price (USD)",
     xaxis_rangeslider_visible=False,
-    template="plotly_white",
+    template="plotly_dark",
+    paper_bgcolor="#0e1117",
+    plot_bgcolor="#0e1117",
+    legend=dict(
+        orientation="h",
+        yanchor="bottom",
+        y=1.02,
+        xanchor="left",
+        x=0,
+        font=dict(color="white"),
+    ),
+    hovermode="x unified",
 )
+fig.update_xaxes(title_text="Date", row=1 if not show_rsi else 2, col=1)
+fig.update_yaxes(title_text="Price (USD)", row=1, col=1)
+
 st.plotly_chart(fig, use_container_width=True)
 
 
